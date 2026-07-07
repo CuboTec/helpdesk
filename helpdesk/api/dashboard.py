@@ -20,6 +20,17 @@ COUNT_NAME = (
 COUNT_DESC = "count desc"
 
 
+def validate_dashboard_filters(team=None, agent=None):
+    """Validate dashboard filter values against allowed records."""
+    if team and not frappe.db.exists("HD Team", team):
+        frappe.throw(_("Invalid team filter"), frappe.ValidationError)
+    if agent and not (
+        frappe.db.exists("HD Agent", agent)
+        or frappe.db.exists("HD Agent", {"user": agent})
+    ):
+        frappe.throw(_("Invalid agent filter"), frappe.ValidationError)
+
+
 @frappe.whitelist()
 @agent_only
 def get_dashboard_data(
@@ -57,6 +68,7 @@ def get_dashboard_data(
         team=team,
         agent=agent,
     )
+    validate_dashboard_filters(_filters.team, _filters.agent)
 
     dashboard = HelpdeskDashboard(_filters)
 
