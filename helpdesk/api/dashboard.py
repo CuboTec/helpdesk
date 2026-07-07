@@ -4,6 +4,30 @@ from frappe import _
 from helpdesk.utils import agent_only
 
 
+def build_dashboard_filter_clauses(team=None, agent=None):
+    """Build parameterized SQL filter clauses for dashboard queries."""
+    conds = ""
+    params = {}
+    if team:
+        conds += " AND agent_group = %(team)s"
+        params["team"] = team
+    if agent:
+        conds += " AND JSON_SEARCH(_assign, 'one', %(agent)s) IS NOT NULL"
+        params["agent"] = agent
+    return conds, params
+
+
+def validate_dashboard_filters(team=None, agent=None):
+    """Validate dashboard filter values against allowed records."""
+    if team and not frappe.db.exists("HD Team", team):
+        frappe.throw(_("Invalid team filter"), frappe.ValidationError)
+    if agent and not (
+        frappe.db.exists("HD Agent", agent)
+        or frappe.db.exists("HD Agent", {"user": agent})
+    ):
+        frappe.throw(_("Invalid agent filter"), frappe.ValidationError)
+
+
 @frappe.whitelist()
 @agent_only
 def get_dashboard_data(dashboard_type, filters=None):
@@ -39,33 +63,37 @@ def get_dashboard_data(dashboard_type, filters=None):
         team=team,
         agent=agent,
     )
-    conds = ""
-    if _filters.team:
-        conds += f" AND agent_group='{_filters.team}'"
-
-    if _filters.agent:
-        conds += f" AND JSON_SEARCH(_assign, 'one', '{_filters.agent}') IS NOT NULL"
+    validate_dashboard_filters(_filters.team, _filters.agent)
+    conds, filter_params = build_dashboard_filter_clauses(_filters.team, _filters.agent)
 
     if dashboard_type == "number_card":
-        return get_number_card_data(from_date, to_date, conds)
+        return get_number_card_data(from_date, to_date, conds, filter_params)
     elif dashboard_type == "master":
         return get_master_dashboard_data(
             from_date, to_date, _filters.team, _filters.agent
         )
     elif dashboard_type == "trend":
-        return get_trend_data(from_date, to_date, conds)
+        return get_trend_data(from_date, to_date, conds, filter_params)
 
 
-def get_number_card_data(from_date, to_date, conds=""):
+def get_number_card_data(from_date, to_date, conds="", filter_params=None):
     """
     Get number card data for the dashboard.
     """
 
-    ticket_chart_data = get_ticket_count(from_date, to_date, conds)
-    sla_fulfilled_count = get_sla_fulfilled_count(from_date, to_date, conds)
-    avg_first_response_time = get_avg_first_response_time(from_date, to_date, conds)
-    avg_resolution_time = get_avg_resolution_time(from_date, to_date, conds)
-    avg_feedback_score = get_avg_feedback_score(from_date, to_date, conds)
+    ticket_chart_data = get_ticket_count(from_date, to_date, conds, filter_params)
+    sla_fulfilled_count = get_sla_fulfilled_count(
+        from_date, to_date, conds, filter_params
+    )
+    avg_first_response_time = get_avg_first_response_time(
+        from_date, to_date, conds, filter_params
+    )
+    avg_resolution_time = get_avg_resolution_time(
+        from_date, to_date, conds, filter_params
+    )
+    avg_feedback_score = get_avg_feedback_score(
+        from_date, to_date, conds, filter_params
+    )
 
     return [
         ticket_chart_data,
@@ -76,7 +104,7 @@ def get_number_card_data(from_date, to_date, conds=""):
     ]
 
 
-def get_ticket_count(from_date, to_date, conds="", return_result=False):
+def get_ticket_count(from_date, to_date, conds="", filter_params=None, return_result=False):
     """
     Get ticket data for the dashboard.
     """
@@ -106,6 +134,7 @@ def get_ticket_count(from_date, to_date, conds="", return_result=False):
             "from_date": from_date,
             "to_date": to_date,
             "prev_from_date": frappe.utils.add_days(from_date, -diff),
+            **(filter_params or {}),
         },
         as_dict=1,
     )
@@ -132,7 +161,7 @@ def get_ticket_count(from_date, to_date, conds="", return_result=False):
     }
 
 
-def get_sla_fulfilled_count(from_date, to_date, conds=""):
+def get_sla_fulfilled_count(from_date, to_date, conds="", filter_params=None):
     """
     Get the percent of SLA tickets fulfilled for the dashboard.
     """
@@ -161,6 +190,7 @@ def get_sla_fulfilled_count(from_date, to_date, conds=""):
             "from_date": from_date,
             "to_date": to_date,
             "prev_from_date": frappe.utils.add_days(from_date, -diff),
+            **(filter_params or {}),
         },
         as_dict=1,
     )
@@ -172,7 +202,9 @@ def get_sla_fulfilled_count(from_date, to_date, conds=""):
     conds += " AND status in ('Resolved', 'Closed')"
 
     ticket_count = (
-        get_ticket_count(from_date, to_date, conds, True)[0] if len(result) > 0 else 1
+        get_ticket_count(from_date, to_date, conds, filter_params, True)[0]
+        if len(result) > 0
+        else 1
     )
 
     current_month_fulfilled_percentage = (
@@ -198,7 +230,7 @@ def get_sla_fulfilled_count(from_date, to_date, conds=""):
     }
 
 
-def get_avg_first_response_time(from_date, to_date, conds=""):
+def get_avg_first_response_time(from_date, to_date, conds="", filter_params=None):
     """
     first_response_time is the time taken to first respond to a ticket.
     Get average first response time for the dashboard.
@@ -228,6 +260,7 @@ def get_avg_first_response_time(from_date, to_date, conds=""):
             "from_date": from_date,
             "to_date": to_date,
             "prev_from_date": frappe.utils.add_days(from_date, -diff),
+            **(filter_params or {}),
         },
         as_dict=1,
     )
@@ -254,7 +287,7 @@ def get_avg_first_response_time(from_date, to_date, conds=""):
     }
 
 
-def get_avg_resolution_time(from_date, to_date, conds=""):
+def get_avg_resolution_time(from_date, to_date, conds="", filter_params=None):
     """
     Get average resolution time for the dashboard.
     """
@@ -283,6 +316,7 @@ def get_avg_resolution_time(from_date, to_date, conds=""):
             "from_date": from_date,
             "to_date": to_date,
             "prev_from_date": frappe.utils.add_days(from_date, -diff),
+            **(filter_params or {}),
         },
         as_dict=1,
     )
@@ -301,7 +335,7 @@ def get_avg_resolution_time(from_date, to_date, conds=""):
     }
 
 
-def get_avg_feedback_score(from_date, to_date, conds=""):
+def get_avg_feedback_score(from_date, to_date, conds="", filter_params=None):
     """
     Get average feedback score for the dashboard.
     """
@@ -330,6 +364,7 @@ def get_avg_feedback_score(from_date, to_date, conds=""):
             "from_date": from_date,
             "to_date": to_date,
             "prev_from_date": frappe.utils.add_days(from_date, -diff),
+            **(filter_params or {}),
         },
         as_dict=1,
     )
@@ -490,13 +525,17 @@ def get_ticket_channel_chart_data(from_date, to_date, filters=None):
     )
 
 
-def get_trend_data(from_date, to_date, conds=""):
+def get_trend_data(from_date, to_date, conds="", filter_params=None):
     """
     Get trend data for the dashboard.
     """
 
-    ticket_trend_data = get_ticket_trend_data(from_date, to_date, conds)
-    feedback_trend_data = get_feedback_trend_data(from_date, to_date, conds)
+    ticket_trend_data = get_ticket_trend_data(
+        from_date, to_date, conds, filter_params
+    )
+    feedback_trend_data = get_feedback_trend_data(
+        from_date, to_date, conds, filter_params
+    )
 
     return [
         ticket_trend_data,
@@ -504,7 +543,7 @@ def get_trend_data(from_date, to_date, conds=""):
     ]
 
 
-def get_ticket_trend_data(from_date, to_date, conds=""):
+def get_ticket_trend_data(from_date, to_date, conds="", filter_params=None):
     """
     Trend data for tickets in the dashboard. Ticket treand +SLA fulfilled
     """
@@ -524,10 +563,11 @@ def get_ticket_trend_data(from_date, to_date, conds=""):
         {
             "from_date": from_date,
             "to_date": to_date,
+            **(filter_params or {}),
         },
         as_dict=1,
     )
-    avg_tickets = get_avg_tickets_per_day(from_date, to_date, conds)
+    avg_tickets = get_avg_tickets_per_day(from_date, to_date, conds, filter_params)
     subtitle = f"Average tickets per day is around {avg_tickets:.0f}"
     return get_bar_chart_config(
         result,
@@ -554,7 +594,7 @@ def get_ticket_trend_data(from_date, to_date, conds=""):
     )
 
 
-def get_feedback_trend_data(from_date, to_date, conds=""):
+def get_feedback_trend_data(from_date, to_date, conds="", filter_params=None):
     """
     Get feedback trend data for the dashboard.
     """
@@ -574,6 +614,7 @@ def get_feedback_trend_data(from_date, to_date, conds=""):
         {
             "from_date": from_date,
             "to_date": to_date,
+            **(filter_params or {}),
         },
         as_dict=1,
     )
@@ -591,6 +632,7 @@ def get_feedback_trend_data(from_date, to_date, conds=""):
         {
             "from_date": from_date,
             "to_date": to_date,
+            **(filter_params or {}),
         },
         pluck=True,
     )
@@ -650,21 +692,20 @@ def get_bar_chart_config(
 
 def get_conditions_from_filters(filters):
     """
-    Get conditions from filters.
+    Get parameterized conditions and values from filters.
     """
-    conditions = [
-        f" AND creation between '{filters['from_date']}' and '{filters['to_date']}'"
-    ]
+    conds = " AND creation between %(from_date)s and %(to_date)s"
+    params = {
+        "from_date": filters["from_date"],
+        "to_date": filters["to_date"],
+    }
+    filter_conds, filter_params = build_dashboard_filter_clauses(
+        filters.get("team"), filters.get("agent")
+    )
+    return conds + filter_conds, {**params, **filter_params}
 
-    if filters.get("team"):
-        conditions.append(f"agent_group = '{filters['team']}'")
-    if filters.get("agent"):
-        conditions.append(f"owner = '{filters['agent']}'")
 
-    return " AND ".join(conditions) if conditions else ""
-
-
-def get_avg_tickets_per_day(from_date, to_date, conds=""):
+def get_avg_tickets_per_day(from_date, to_date, conds="", filter_params=None):
     """
     Get average tickets per day for the dashboard.
     """
@@ -680,6 +721,7 @@ def get_avg_tickets_per_day(from_date, to_date, conds=""):
         {
             "from_date": from_date,
             "to_date": to_date,
+            **(filter_params or {}),
         },
         as_dict=1,
     )
